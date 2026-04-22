@@ -1,53 +1,164 @@
-import streamlit as st
+"""Miraka Automation Carousel Generator."""
+
+from __future__ import annotations
+
+import json
 import os
+import re
+from pathlib import Path
+
 import google.generativeai as genai
+import streamlit as st
 
-# Set Google API key
-os.environ['GOOGLE_API_KEY'] = "AIzaSyBxX39tCCErwpkeqC2Yf-esem5Wc-DciHc"
-genai.configure(api_key=os.environ['GOOGLE_API_KEY'])
+from carousel import (
+    ASSETS_DIR,
+    LOGO_PATH,
+    OUTPUT_DIR,
+    PROFILE_PATH,
+    CarouselContent,
+    Tip,
+    render,
+)
 
-# Select the model
-model = genai.GenerativeModel('gemini-pro')
+API_KEY = os.environ.get("GOOGLE_API_KEY", "AIzaSyBxX39tCCErwpkeqC2Yf-esem5Wc-DciHc")
+genai.configure(api_key=API_KEY)
+MODEL = genai.GenerativeModel("gemini-1.5-flash")
 
-# Initialize session state
-if 'project_ideas' not in st.session_state:
-    st.session_state.project_ideas = []
+PROMPT_TEMPLATE = """Je ekspert marketingu për Miraka Automation.
+Krijo përmbajtjen e një carousel-i në SHQIP për temën: "{topic}".
 
-# Title and description
-st.title("Data Project Generator")
-st.write("Generate project ideas and guidelines for data-related roles.")
+Kthe VETËM JSON valid (pa markdown, pa koment), në strukturën e mëposhtme:
 
-# User input
-job_title = st.text_input("Enter your job title (e.g., data analyst, data scientist, data engineer):")
-tools = st.text_input("Enter tools for projects (comma-separated, e.g., Python, R, Excel, PowerBI):")
-technique = st.text_input("Enter a technique to showcase:")
-industry = st.text_input("Enter an industry for projects:")
+{{
+  "topic_label": "Kategoria kryesore me 1 fjalë (p.sh. MARKETING, SHITJE, AUTOMATIZIM)",
+  "title": "Titulli kryesor i shkurtër dhe tërheqës (max 50 karaktere)",
+  "subtitle": "Nëntitull që përshkruan vlerën (max 80 karaktere)",
+  "tips": [
+    {{
+      "category": "Etiketë e shkurtër me 1 fjalë",
+      "title": "Këshillë veprimi 3-6 fjalë",
+      "description": "Shpjegim i shkurtër 1-2 fjali me arsyetim konkret",
+      "result": "Rezultati i matshëm (p.sh. '4x më shumë përgjigje')"
+    }}
+  ]
+}}
 
-# Button to generate project ideas
-if st.button("Generate Project Ideas"):
-    if job_title and tools and technique and industry:
-        # Generate project ideas using Gemini AI
-        prompt = f"Generate only top 10 project titles for a {job_title} using {tools} with a focus on {technique} in the {industry} industry."
-        response = model.generate_content(prompt)
+Kërkesa:
+- Gjenero saktësisht {n} elemente në listën "tips"
+- Shkruaj vetëm në SHQIP
+- Kategoritë të jenë të ndryshme për çdo tip
+- Përshkrimet të kenë numra/statistika konkrete
+- Rezultatet gjithmonë të fillojnë me një numër ose përqindje
+"""
 
-        # Store project ideas in session state
-        st.session_state.project_ideas = response.text.split("\n")
 
-        # Display the generated project ideas
-        for idea in st.session_state.project_ideas:
-            st.write(idea)
+def _extract_json(text: str) -> dict:
+    text = text.strip()
+    match = re.search(r"\{.*\}", text, re.DOTALL)
+    if not match:
+        raise ValueError("Gemini nuk ktheu JSON valid.")
+    return json.loads(match.group(0))
 
-# Dropdown to select a project for detailed explanation
-selected_project = st.selectbox("Select a project for detailed explanation:", st.session_state.project_ideas, key="selected_project")
 
-# Button to generate detailed explanation
-if st.button("Generate Detailed Explanation"):
-    if selected_project:
-        # Generate detailed explanation for the selected project
-        explanation_prompt = f"Provide detailed explanation for {selected_project} project using {tools} with a focus on {technique} in the {industry} industry. give entire guidelines for project lifecycle step by step , start with stating the problem statement and then start solutions approcah problem solving"
-        explanation_response = model.generate_content(explanation_prompt)
+def generate_content(topic: str, n_tips: int) -> CarouselContent:
+    response = MODEL.generate_content(PROMPT_TEMPLATE.format(topic=topic, n=n_tips))
+    data = _extract_json(response.text)
+    tips = [Tip(**t) for t in data["tips"][:n_tips]]
+    return CarouselContent(
+        topic_label=data["topic_label"],
+        title=data["title"],
+        subtitle=data["subtitle"],
+        tips=tips,
+    )
 
-        # Display the detailed explanation
-        st.write(explanation_response.text)
+
+def _asset_status() -> list[str]:
+    missing = []
+    if not LOGO_PATH.exists():
+        missing.append(f"`{LOGO_PATH.name}` (logo Miraka)")
+    if not PROFILE_PATH.exists():
+        missing.append(f"`{PROFILE_PATH.name}` (foto profili)")
+    return missing
+
+
+st.set_page_config(page_title="Miraka Carousel Generator", page_icon="🎠", layout="wide")
+
+st.title("🎠 Miraka Automation — Carousel Generator")
+st.caption(
+    "Fut një temë dhe gjenero carousel-in në stilin Miraka me AI. "
+    "Vendos `image1.png` (logo) dhe `image2.jpeg` (foto profili) në folderin `assets/`."
+)
+
+missing = _asset_status()
+if missing:
+    st.warning(
+        "Asete që mungojnë në `assets/`: " + ", ".join(missing)
+        + " — carousel-i do të gjenerohet, por me placeholder."
+    )
+
+col_left, col_right = st.columns([1, 1])
+
+with col_left:
+    topic = st.text_input(
+        "Tema e carousel-it",
+        value="5 mënyra për 3x më shumë klientë",
+        placeholder="p.sh. Si të rritësh shitjet online",
+    )
+    n_tips = st.slider("Numri i këshillave", min_value=3, max_value=5, value=5)
+    handle = st.text_input("Handle", value="@edisiol_miraka")
+    brand = st.text_input("Brand", value="Miraka Automation")
+    cta = st.text_input("CTA (butoni)", value="Lëre numrin për konsultim falas")
+
+    if st.button("Gjenero carousel", type="primary", use_container_width=True):
+        if not topic.strip():
+            st.error("Fut një temë së pari.")
+        else:
+            with st.spinner("Po gjenerohet përmbajtja me Gemini..."):
+                try:
+                    content = generate_content(topic, n_tips)
+                except Exception as exc:
+                    st.error(f"Gabim gjatë gjenerimit: {exc}")
+                    st.stop()
+            content.handle = handle
+            content.brand = brand
+            content.cta = cta
+            with st.spinner("Po vizatohet PNG..."):
+                slug = re.sub(r"[^a-z0-9]+", "-", topic.lower()).strip("-")[:60]
+                out_path = OUTPUT_DIR / f"{slug or 'carousel'}.png"
+                render(content, out_path)
+            st.session_state["last_path"] = str(out_path)
+            st.session_state["last_content"] = content
+
+with col_right:
+    path = st.session_state.get("last_path")
+    if path and Path(path).exists():
+        st.image(path, caption="Paraafishim", use_column_width=True)
+        with open(path, "rb") as fh:
+            st.download_button(
+                "⬇️ Shkarko PNG",
+                data=fh,
+                file_name=Path(path).name,
+                mime="image/png",
+                use_container_width=True,
+            )
+        content = st.session_state.get("last_content")
+        if content:
+            with st.expander("Përmbajtja e gjeneruar"):
+                st.json(
+                    {
+                        "topic_label": content.topic_label,
+                        "title": content.title,
+                        "subtitle": content.subtitle,
+                        "tips": [t.__dict__ for t in content.tips],
+                    }
+                )
     else:
-        st.warning("Please select a project first.")
+        st.info("Paraafishimi do të shfaqet këtu pas gjenerimit.")
+
+with st.expander("Si ta përdor"):
+    st.markdown(
+        "1. Vendos `image1.png` (logo) dhe `image2.jpeg` (foto profili) në folderin "
+        f"`{ASSETS_DIR.name}/`.\n"
+        "2. Shkruaj temën dhe kliko **Gjenero carousel**.\n"
+        "3. Shkarko PNG dhe ngarko në Instagram/LinkedIn."
+    )
